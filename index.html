@@ -140,7 +140,7 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   .levels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scen { grid-template-columns: minmax(0, 1fr); }
   .tabs { gap: 0; }
-  .tabs button { flex: 1 0 auto; padding: 10px 6px; font-size: .88rem; }
+  .tabs button { flex: 1 0 auto; padding: 10px 4px; font-size: .78rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
@@ -158,6 +158,7 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     <button role="tab" data-act="tab" data-tab="painel" id="t-painel">Painel</button>
     <button role="tab" data-act="tab" data-tab="placar" id="t-placar">Placar</button>
     <button role="tab" data-act="tab" data-tab="semanal" id="t-semanal">Semanal</button>
+    <button role="tab" data-act="tab" data-tab="cotacoes" id="t-cotacoes">Cotações</button>
     <button role="tab" data-act="tab" data-tab="dados" id="t-dados">Dados</button>
     <button role="tab" data-act="tab" data-tab="metodo" id="t-metodo">Método</button>
   </nav>
@@ -547,6 +548,29 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     return h + '</div>';
   }
 
+  /* ---------- cotações: quadro gratuito da TradingView (B3 com atraso) ---------- */
+  var QUOTES = [
+    ['Principais ações', ['PETR4', 'VALE3', 'ITUB4', 'BBDC4', 'BBAS3', 'B3SA3', 'ABEV3', 'WEGE3', 'AXIA3', 'EMBJ3', 'PRIO3', 'RENT3', 'SBSP3', 'SUZB3']],
+    ['Índice', ['IBOV', 'WIN1!']]
+  ];
+  function renderQuotes() {
+    var theme = document.documentElement.getAttribute('data-theme') ||
+      (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    // formato compacto (nome, preço e variação), que cabe na tela do celular
+    var config = { colorTheme: theme, locale: 'br', width: '100%', height: '100%', isTransparent: false, showSymbolLogo: false,
+      showChart: false,
+      tabs: QUOTES.map(function (g) {
+        return { title: g[0], symbols: g[1].map(function (t) { return { s: 'BMFBOVESPA:' + t, d: t === 'WIN1!' ? 'WIN (mini índice)' : t }; }) };
+      }) };
+    var src = 'https://www.tradingview-widget.com/embed-widget/market-overview/?locale=br#' + encodeURIComponent(JSON.stringify(config));
+    // o quadro roda isolado num iframe de outro site: não tem acesso ao que o app salva no aparelho
+    return '<div class="stack"><h2 class="section-title">Cotações</h2>' +
+      '<div class="banner"><b>Não é tempo real:</b> a B3 libera estes preços com atraso de cerca de 15 minutos. Antes de qualquer ordem, confira o preço no seu home broker.</div>' +
+      (navigator.onLine === false ? '<div class="banner">Sem conexão: as cotações precisam de internet.</div>' : '') +
+      '<iframe id="quotes" title="Cotações da B3 com atraso, fornecidas pela TradingView" referrerpolicy="origin" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox" src="' + esc(src) + '" style="width:100%;height:640px;border:0"></iframe>' +
+      '<p class="small muted">Dados fornecidos pela <a href="https://br.tradingview.com/" target="_blank" rel="noopener" style="color:var(--accent)">TradingView</a>. Se o quadro ficar em branco, verifique a conexão ou um bloqueador de anúncios.</p></div>';
+  }
+
   /* ---------- montagem dos dados do dia ---------- */
   function build() {
     var res = { cap: num(S.capital, true), rk: num(S.risk), rows: [], win: null, winErr: null, winSrc: '', winWarn: [], errors: [] };
@@ -802,12 +826,14 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   }
 
   function render() {
-    ['painel', 'placar', 'semanal', 'dados', 'metodo'].forEach(function (t) {
+    ['painel', 'placar', 'semanal', 'cotacoes', 'dados', 'metodo'].forEach(function (t) {
       document.getElementById('t-' + t).setAttribute('aria-selected', S.tab === t ? 'true' : 'false');
     });
     renderMeta(); renderBanner();
     var v = document.getElementById('view');
-    v.innerHTML = S.tab === 'dados' ? renderDados() : S.tab === 'metodo' ? renderMetodo() : S.tab === 'placar' ? renderPlacar() : S.tab === 'semanal' ? renderWeekly() : renderPainel();
+    // não recarrega o quadro de cotações quando o resto da página se atualiza
+    if (S.tab === 'cotacoes') { if (!document.getElementById('quotes')) v.innerHTML = renderQuotes(); return; }
+    v.innerHTML =S.tab === 'dados' ? renderDados() : S.tab === 'metodo' ? renderMetodo() : S.tab === 'placar' ? renderPlacar() : S.tab === 'semanal' ? renderWeekly() : renderPainel();
   }
 
   function setPath(path, val) {
