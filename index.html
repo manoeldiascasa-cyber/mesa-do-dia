@@ -139,8 +139,9 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
 @media (max-width: 520px) {
   .levels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scen { grid-template-columns: minmax(0, 1fr); }
-  .tabs { gap: 0; }
-  .tabs button { flex: 1 0 auto; padding: 10px 4px; font-size: .78rem; }
+  .tabs { gap: 0; flex-wrap: wrap; }
+  .tabs button { flex: 1 0 25%; padding: 9px 4px; font-size: .84rem; }
+  th, td { padding: 6px 4px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
@@ -159,6 +160,7 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     <button role="tab" data-act="tab" data-tab="placar" id="t-placar">Placar</button>
     <button role="tab" data-act="tab" data-tab="semanal" id="t-semanal">Semanal</button>
     <button role="tab" data-act="tab" data-tab="cotacoes" id="t-cotacoes">Cotações</button>
+    <button role="tab" data-act="tab" data-tab="brapi" id="t-brapi">Brapi</button>
     <button role="tab" data-act="tab" data-tab="dados" id="t-dados">Dados</button>
     <button role="tab" data-act="tab" data-tab="metodo" id="t-metodo">Método</button>
   </nav>
@@ -571,6 +573,54 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
       '<p class="small muted">Dados fornecidos pela <a href="https://br.tradingview.com/" target="_blank" rel="noopener" style="color:var(--accent)">TradingView</a>. Se o quadro ficar em branco, verifique a conexão ou um bloqueador de anúncios.</p></div>';
   }
 
+  /* ---------- brapi: só os ativos de teste, que respondem sem chave (nunca colocar chave neste arquivo) ---------- */
+  var BRAPI = ['PETR4', 'VALE3', 'ITUB4', 'MGLU3'];
+  // Sem chave a brapi aceita 20 consultas por minuto; cada atualização usa 4.
+  var BRAPI_MIN_MS = 60 * 1000; // não repete a consulta antes disso, salvo pelo botão
+  var brapi = { quotes: {}, failed: {}, at: 0, busy: false };
+  function fetchQuote(t) {
+    return fetch('https://brapi.dev/api/quote/' + t, { cache: 'no-store', referrerPolicy: 'no-referrer' })
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+      .then(function (j) {
+        var q = j && j.results && j.results[0];
+        if (!q || q.symbol !== t || typeof q.regularMarketPrice !== 'number') throw new Error('formato');
+        brapi.quotes[t] = q; delete brapi.failed[t];
+      })
+      .catch(function (e) { brapi.failed[t] = e.message; });
+  }
+  function loadBrapi(force) {
+    if (brapi.busy || (!force && Date.now() - brapi.at < BRAPI_MIN_MS)) return;
+    brapi.busy = true; render();
+    // uma consulta de cada vez, como o plano gratuito pede
+    BRAPI.reduce(function (p, t) { return p.then(function () { return fetchQuote(t); }); }, Promise.resolve())
+      .then(function () { brapi.busy = false; brapi.at = Date.now(); if (S.tab === 'brapi') render(); });
+  }
+  function renderBrapi() {
+    var h = '<div class="stack"><div class="head-row"><h2 class="section-title">Brapi</h2><button class="btn ghost small" data-act="brapi"' + (brapi.busy ? ' disabled' : '') + '>' + (brapi.busy ? 'Buscando…' : 'Atualizar preços') + '</button></div>' +
+      '<div class="banner"><b>Não é tempo real:</b> a brapi informa atraso de cerca de 30 minutos no plano gratuito. Confira o preço no seu home broker antes de qualquer ordem.</div>';
+    var errors = BRAPI.filter(function (t) { return brapi.failed[t]; });
+    if (errors.length) {
+      var limit = errors.some(function (t) { return brapi.failed[t] === '429'; });
+      var closed = errors.some(function (t) { return brapi.failed[t] === '401'; });
+      h += '<div class="banner">Não consegui atualizar ' + errors.join(', ') + '. ' +
+        (limit ? 'Houve consultas demais em pouco tempo: espere um minuto.' : closed ? 'A brapi passou a exigir chave para essa consulta.' : 'Verifique a conexão e tente de novo.') +
+        ' Preços já mostrados podem ser antigos.</div>';
+    }
+    function val(x) { return typeof x === 'number' ? f(x) : '—'; }
+    h += '<div class="scroll"><table><thead><tr><th>Ação</th><th>Preço</th><th>Variação</th><th>Mínima</th><th>Máxima</th></tr></thead><tbody>' +
+      BRAPI.map(function (t) {
+        var q = brapi.quotes[t];
+        if (!q) return '<tr><td>' + t + '</td><td colspan="4" class="muted">' + (brapi.busy ? 'Buscando…' : 'Sem dados') + '</td></tr>';
+        var p = q.regularMarketChangePercent, ok = typeof p === 'number';
+        return '<tr><td><b>' + t + '</b><br><span class="small muted">' + (q.regularMarketTime ? stamp(q.regularMarketTime) : '') + '</span></td><td class="num">' + val(q.regularMarketPrice) + '</td>' +
+          '<td class="num ' + (ok && p < 0 ? 'stop' : ok && p > 0 ? 'tgt' : '') + '">' + (ok ? pctText(p / 100) : '—') + '</td>' +
+          '<td class="num">' + val(q.regularMarketDayLow) + '</td><td class="num">' + val(q.regularMarketDayHigh) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="small muted">' + (brapi.at ? 'Última consulta: ' + stamp(new Date(brapi.at).toISOString()) + '. ' : '') +
+      'A data abaixo de cada ação é a informada pela brapi. Fonte: <a href="https://brapi.dev" target="_blank" rel="noopener" style="color:var(--accent)">brapi.dev</a>, sem chave. Só estes quatro ativos de teste; a brapi pode mudar essa liberação.</p></div>';
+    return h;
+  }
+
   /* ---------- montagem dos dados do dia ---------- */
   function build() {
     var res = { cap: num(S.capital, true), rk: num(S.risk), rows: [], win: null, winErr: null, winSrc: '', winWarn: [], errors: [] };
@@ -826,14 +876,14 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   }
 
   function render() {
-    ['painel', 'placar', 'semanal', 'cotacoes', 'dados', 'metodo'].forEach(function (t) {
+    ['painel', 'placar', 'semanal', 'cotacoes', 'brapi', 'dados', 'metodo'].forEach(function (t) {
       document.getElementById('t-' + t).setAttribute('aria-selected', S.tab === t ? 'true' : 'false');
     });
     renderMeta(); renderBanner();
     var v = document.getElementById('view');
     // não recarrega o quadro de cotações quando o resto da página se atualiza
     if (S.tab === 'cotacoes') { if (!document.getElementById('quotes')) v.innerHTML = renderQuotes(); return; }
-    v.innerHTML =S.tab === 'dados' ? renderDados() : S.tab === 'metodo' ? renderMetodo() : S.tab === 'placar' ? renderPlacar() : S.tab === 'semanal' ? renderWeekly() : renderPainel();
+    v.innerHTML =S.tab === 'dados' ? renderDados() : S.tab === 'metodo' ? renderMetodo() : S.tab === 'placar' ? renderPlacar() : S.tab === 'semanal' ? renderWeekly() : S.tab === 'brapi' ? renderBrapi() : renderPainel();
   }
 
   function setPath(path, val) {
@@ -872,7 +922,8 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     var b = e.target.closest('[data-act]');
     if (!b) return;
     var act = b.dataset.act;
-    if (act === 'tab') { S.tab = b.dataset.tab; save(); render(); if (S.tab === 'placar') loadPlacar(); if (S.tab === 'semanal') loadWeekly(); }
+    if (act === 'tab') { S.tab = b.dataset.tab; save(); render(); if (S.tab === 'placar') loadPlacar(); if (S.tab === 'semanal') loadWeekly(); if (S.tab === 'brapi') loadBrapi(); }
+    else if (act === 'brapi') { loadBrapi(true); }
     else if (act === 'mode') { S.mode = b.dataset.mode; if (S.mode === 'auto') dropSample(); S.errors = []; save(); render(); }
     else if (act === 'refresh') { loadAuto(); }
     else if (act === 'clearwin') { clearWinNumbers(); save(); render(); }
@@ -907,7 +958,11 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     if (S.mode === 'auto') loadAuto();
     loadPlacar();
     loadWeekly();
+    if (S.tab === 'brapi') loadBrapi();
   });
+  if (S.tab === 'brapi') loadBrapi();
+  // com a aba aberta e visível, confere a cada 5 segundos se já passou 1 minuto desde a última consulta
+  setInterval(function () { if (S.tab === 'brapi' && !document.hidden) loadBrapi(); }, 5000);
 })();
 </script>
 </body>
