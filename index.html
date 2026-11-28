@@ -139,6 +139,8 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
 @media (max-width: 520px) {
   .levels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scen { grid-template-columns: minmax(0, 1fr); }
+  .tabs { gap: 0; }
+  .tabs button { flex: 1 0 auto; padding: 10px 6px; font-size: .88rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
@@ -154,6 +156,8 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   </header>
   <nav class="tabs" role="tablist" aria-label="Seções">
     <button role="tab" data-act="tab" data-tab="painel" id="t-painel">Painel</button>
+    <button role="tab" data-act="tab" data-tab="placar" id="t-placar">Placar</button>
+    <button role="tab" data-act="tab" data-tab="semanal" id="t-semanal">Semanal</button>
     <button role="tab" data-act="tab" data-tab="dados" id="t-dados">Dados</button>
     <button role="tab" data-act="tab" data-tab="metodo" id="t-metodo">Método</button>
   </nav>
@@ -193,19 +197,37 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     do { d.setDate(d.getDate() - 1); } while (d.getDay() === 0 || d.getDay() === 6 || HOLIDAYS.indexOf(iso(d)) !== -1);
     return d;
   }
+  // O WIN vence nos meses pares, na quarta-feira mais próxima do dia 15.
+  var CODES = { 2: 'G', 4: 'J', 6: 'M', 8: 'Q', 10: 'V', 12: 'Z' };
+  function expiryDate(year, month) {
+    var d = new Date(year, month - 1, 15, 12), off = 3 - d.getDay();
+    if (off > 3) off -= 7;
+    if (off < -3) off += 7;
+    d.setDate(15 + off);
+    return d;
+  }
   function autoContract() {
-    var now = new Date(), m = now.getMonth() + 1, y = now.getFullYear();
-    var cm = m % 2 === 0 ? (now.getDate() <= 14 ? m : m + 2) : m + 1;
-    if (cm > 12) { cm -= 12; y += 1; }
-    var codes = { 2: 'G', 4: 'J', 6: 'M', 8: 'Q', 10: 'V', 12: 'Z' };
-    return 'WIN' + codes[cm] + String(y).slice(2);
+    var now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1;
+    if (m % 2) m += 1;
+    while (iso(now) >= iso(expiryDate(y, m))) { m += 2; if (m > 12) { m -= 12; y += 1; } }
+    return 'WIN' + CODES[m] + String(y).slice(2);
+  }
+  // Contrato digitado só vale enquanto não vencer; vazio ou vencido usa o automático.
+  function effContract() {
+    var v = String(S.win.contract || '').trim().toUpperCase();
+    var x = /^WIN([GJMQVZ])(\d{2})$/.exec(v);
+    if (x) {
+      var m = Number(Object.keys(CODES).filter(function (k) { return CODES[k] === x[1]; })[0]);
+      if (iso(new Date()) >= iso(expiryDate(2000 + Number(x[2]), m))) return autoContract();
+    }
+    return v || autoContract();
   }
 
   var defaults = function () {
     return {
-      tab: 'painel', mode: 'auto', basis: '0', auto: null,
-      stocksText: '', win: { o: '', h: '', l: '', c: '', atr: '', contract: autoContract() },
-      sessDate: iso(prevBiz(new Date())), capital: '50000', risk: '0.5', isSample: false,
+      tab: 'painel', mode: 'auto', basis: '', basisContract: '', auto: null,
+      stocksText: '', win: { o: '', h: '', l: '', c: '', atr: '', contract: '', date: '' },
+      sessDate: iso(prevBiz(new Date())), capital: '50000', risk: '0.5', dayRisk: '2', maxExpo: '100', isSample: false,
       p: { s: { ke: 0.10, ks: 0.50, k1: 0.75, k2: 1.25 }, w: { ke: 0.10, ks: 0.15, k1: 0.25, k2: 0.45 } },
       errors: []
     };
@@ -226,11 +248,31 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   } catch (e) {}
   function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
 
+  var SAMPLE_WIN = { o: '139850', h: '140420', l: '138960', c: '139130', atr: '1650' };
+  var WIN_KEYS = ['o', 'h', 'l', 'c', 'atr'];
+  function clearWinNumbers() { WIN_KEYS.forEach(function (k) { S.win[k] = ''; }); S.win.date = ''; }
+  // Remove os números fictícios do exemplo antes de usar o modo automático.
+  function dropSample() {
+    if (WIN_KEYS.every(function (k) { return S.win[k] === SAMPLE_WIN[k]; })) clearWinNumbers();
+    if (S.stocksText === SAMPLE) S.stocksText = '';
+    S.isSample = false;
+  }
+  if (S.mode === 'auto') dropSample();
+  // Ajuste salvo por versão anterior: associa ao contrato que estava salvo junto.
+  if (S.basis === '0') S.basis = '';
+  if (S.basis && !S.basisContract) S.basisContract = S.win.contract || autoContract();
+  // No automático, o WIN digitado só vale para o pregão em que foi informado.
+  function winExpired() {
+    return S.mode === 'auto' && !!S.auto && WIN_KEYS.some(function (k) { return S.win[k]; }) && S.win.date !== S.auto.session_date;
+  }
+
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function f(n, d) { d = d == null ? 2 : d; return n.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d }); }
-  function num(s) {
+  // milhar = true: um ponto seguido de 3 dígitos é separador de milhar ("50.000" = cinquenta mil).
+  function num(s, milhar) {
     s = String(s == null ? '' : s).trim().replace(/\s|R\$/g, '');
     if (!s) return NaN;
+    if (milhar && /^[+-]?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
     var dots = (s.match(/\./g) || []).length, commas = (s.match(/,/g) || []).length;
     if (commas && dots) {
       if (s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g, '').replace(',', '.');
@@ -254,8 +296,8 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
       if (c.length < 6) { errors.push('Linha ' + (i + 1) + ': faltam colunas (mínimo 6).'); return; }
       var r = {
         t: c[0].toUpperCase().replace(/[^A-Z0-9]/g, ''),
-        o: num(c[1]), h: num(c[2]), l: num(c[3]), cl: num(c[4]), vol: num(c[5]),
-        avg: c[6] ? num(c[6]) : NaN, atr: c[7] ? num(c[7]) : NaN
+        o: num(c[1]), h: num(c[2]), l: num(c[3]), cl: num(c[4]), vol: num(c[5], true),
+        avg: c[6] ? num(c[6], true) : NaN, atr: c[7] ? num(c[7]) : NaN
       };
       var ok = r.t && [r.o, r.h, r.l, r.cl].every(function (v) { return isFinite(v) && v > 0; }) && isFinite(r.vol);
       if (!ok) { errors.push('Linha ' + (i + 1) + ' (' + (c[0] || '?') + '): valores inválidos.'); return; }
@@ -275,7 +317,7 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     return 0.4;
   }
 
-  function analyzeStock(r, cap, riskPct) {
+  function analyzeStock(r, cap, riskPct, maxPerOp) {
     var P = S.p.s, range = r.h - r.l;
     var A = (r.atr > 0 ? r.atr : range) || r.cl * 0.02;
     var atrPct = A / r.cl * 100;
@@ -289,7 +331,9 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     var stop = r2(entry - sg * P.ks * A);
     var t1 = r2(entry + sg * P.k1 * A), t2 = r2(entry + sg * P.k2 * A);
     var riskPS = Math.abs(entry - stop);
+    // quantidade: o menor entre o limite de perda e o limite de dinheiro aplicado por operação
     var qty = riskPS > 0 ? Math.floor((cap * riskPct / 100) / riskPS) : 0;
+    qty = Math.max(0, Math.min(qty, Math.floor(maxPerOp / entry))) || 0;
     return {
       t: r.t, score: Math.round(score), side: up ? 'C' : 'V', agree: (r.cl >= r.o) === up,
       entry: entry, stop: stop, t1: t1, t2: t2, riskPS: riskPS, riskPct: riskPS / entry * 100,
@@ -299,7 +343,7 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   }
 
   function readWin() {
-    var w = S.win, o = num(w.o), h = num(w.h), l = num(w.l), c = num(w.c), atr = num(w.atr);
+    var w = S.win, o = num(w.o, true), h = num(w.h, true), l = num(w.l, true), c = num(w.c, true), atr = num(w.atr, true);
     var empty = !w.o && !w.h && !w.l && !w.c;
     if (empty) return { empty: true };
     if (![o, h, l, c].every(function (v) { return isFinite(v) && v > 0; }) || h < Math.max(o, c, l) || l > Math.min(o, c, h)) {
@@ -345,22 +389,184 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
       .then(function () { render(); });
   }
 
+  /* ---------- placar: o que aconteceu com cada plano anotado antes da abertura ---------- */
+  function loadPlacar() {
+    return fetch('placar.json?ts=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) {
+        if (r.status === 404) return { dias: [] };
+        if (!r.ok) throw new Error('http ' + r.status);
+        return r.json();
+      })
+      .then(function (j) {
+        if (!j || !Array.isArray(j.dias)) throw new Error('formato');
+        runtime.placar = j; runtime.placarErr = false;
+      })
+      .catch(function () { runtime.placarErr = true; })
+      .then(function () { if (S.tab === 'placar') render(); });
+  }
+  var RESULT = { alvo1: 'Alvo 1', stop: 'Stop', fechamento: 'Saiu no fechamento', nao_disparou: 'Sem entrada', sem_dados: 'Sem dados' };
+  function mean(v) { return v.reduce(function (a, b) { return a + b; }, 0) / v.length; }
+  function signed(n) { return (n > 0 ? '+' : n < 0 ? '−' : '') + f(Math.abs(n), 3); }
+  function placarStats(dias) {
+    var ops = [], perDay = [];
+    dias.forEach(function (d) {
+      var done = d.ops.filter(function (o) { return typeof o.r_liq === 'number'; });
+      if (done.length) perDay.push(done.map(function (o) { return o.r_liq; }));
+      ops = ops.concat(done);
+    });
+    if (!ops.length) return null;
+    var avg = mean(ops.map(function (o) { return o.r_liq; })), n = perDay.length, margin = null;
+    if (n > 1) {
+      // Erro-padrão por dia: ações do mesmo dia andam juntas, então o que conta é o número de dias.
+      var sq = perDay.reduce(function (a, v) {
+        var u = v.reduce(function (s, x) { return s + (x - avg); }, 0);
+        return a + u * u;
+      }, 0);
+      margin = 1.96 * Math.sqrt(sq * n / (n - 1)) / ops.length;
+    }
+    function pct(res) { return 100 * ops.filter(function (o) { return o.res === res; }).length / ops.length; }
+    return { n: ops.length, days: n, avg: avg, gross: mean(ops.map(function (o) { return o.r; })), margin: margin,
+      total: avg * ops.length, t1: pct('alvo1'), stop: pct('stop'), close: pct('fechamento') };
+  }
+  function verdict(s) {
+    var MIN = 60;
+    if (s.days < MIN) return 'Ainda é cedo para concluir: ' + s.days + ' de pelo menos ' + MIN + ' pregões com operações. Até lá o resultado pode ser só sorte ou azar.';
+    if (s.avg + s.margin < 0) return 'O método está perdendo, mesmo considerando a margem de erro.';
+    if (s.avg - s.margin > 0) return 'Resultado positivo até aqui, acima da margem de erro. Isso não garante o futuro: continue acompanhando antes de arriscar dinheiro.';
+    return 'Inconclusivo: o resultado está dentro da margem de erro, ou seja, não se distingue de zero.';
+  }
+  function renderPlacar() {
+    var h = '<div class="stack"><h2 class="section-title">Placar</h2>' +
+      '<p class="small muted">O robô anota o top 10 antes da abertura e depois confere o que teria acontecido no pregão, com candles de 5 minutos. Usa os parâmetros padrão (mudanças na aba Método não entram). O mini índice não entra.</p>';
+    var p = runtime.placar;
+    if (runtime.placarErr) h += '<div class="banner">Não consegui carregar o placar agora. Verifique a conexão e abra esta aba de novo.</div>';
+    if (!p) return h + (runtime.placarErr ? '' : '<p class="muted">Carregando…</p>') + '</div>';
+    var days = p.dias.slice().sort(function (a, b) { return a.base < b.base ? 1 : -1; });
+    var done = days.filter(function (d) { return d.status === 'avaliado'; });
+    var s = placarStats(done);
+    if (!days.length) h += '<p class="muted">Ainda não há nenhum plano anotado. O primeiro aparece depois que o robô rodar.</p>';
+    else if (!s) h += '<p class="muted">Há plano anotado, mas nenhum pregão com operação conferida ainda.</p>';
+    else {
+      h += '<div class="banner info"><b>' + verdict(s) + '</b></div>' +
+        '<dl class="kv"><dt>Resultado médio por operação, com custos</dt><dd class="' + (s.avg < 0 ? 'stop' : 'tgt') + '">' + signed(s.avg) + ' R</dd>' +
+        '<dt>Margem de erro (95%)</dt><dd>' + (s.margin == null ? 'precisa de 2 dias' : '± ' + f(s.margin, 3) + ' R') + '</dd>' +
+        '<dt>Soma de todas as operações, com custos</dt><dd>' + signed(s.total) + ' R</dd>' +
+        '<dt>Média sem custos</dt><dd>' + signed(s.gross) + ' R</dd>' +
+        '<dt>Pregões / operações</dt><dd>' + s.days + ' / ' + s.n + '</dd>' +
+        '<dt>Alvo 1 / stop / fechamento</dt><dd>' + f(s.t1, 0) + '% / ' + f(s.stop, 0) + '% / ' + f(s.close, 0) + '%</dd></dl>' +
+        '<p class="small muted">R é o valor arriscado em cada operação: −0,100 R quer dizer perder em média 10% do que foi arriscado. Custos: 0,03% de taxas e 1 centavo por lado, sem impostos. Se o stop e o alvo caem no mesmo candle, vale o stop.</p>';
+    }
+    days.slice(0, 20).forEach(function (d, i) {
+      var st = placarStats([d]);
+      var head = d.status === 'pendente' ? 'Aguardando o pregão seguinte a ' + sessionLabel(d.base)
+        : d.status === 'invalido' ? 'Base ' + sessionLabel(d.base) + ': não conta (' + (d.motivo || 'sem dados') + ')'
+          : 'Pregão de ' + sessionLabel(d.pregao) + (st ? ': ' + signed(st.total) + ' R em ' + st.n + ' operações' : ': nenhuma operação');
+      h += '<details' + (i === 0 ? ' open' : '') + '><summary>' + esc(head) + '</summary><div class="scroll"><table><thead><tr><th>Ação</th><th>Lado</th><th>Gatilho</th><th>Resultado</th><th>R com custos</th></tr></thead><tbody>' +
+        d.ops.map(function (o) {
+          return '<tr><td>' + esc(o.t) + '</td><td>' + (o.side === 'C' ? 'Compra' : 'Venda') + '</td><td class="num">' + f(Number(o.entry)) + '</td><td>' + esc(RESULT[o.res] || 'Aguardando') + '</td><td class="num">' + (typeof o.r_liq === 'number' ? signed(o.r_liq) : '—') + '</td></tr>';
+        }).join('') + '</tbody></table></div></details>';
+    });
+    if (days.length > 20) h += '<p class="small muted">Mostrando os 20 dias mais recentes. Os totais acima usam todos.</p>';
+    return h + '</div>';
+  }
+
+  /* ---------- modo semanal (estudo) ---------- */
+  function loadWeekly() {
+    return fetch('semanal.json?ts=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) {
+        if (r.status === 404) return { semanas: [] };
+        if (!r.ok) throw new Error('http ' + r.status);
+        return r.json();
+      })
+      .then(function (j) {
+        if (!j || !Array.isArray(j.semanas)) throw new Error('formato');
+        runtime.weekly = j; runtime.weeklyErr = false;
+      })
+      .catch(function () { runtime.weeklyErr = true; })
+      .then(function () { if (S.tab === 'semanal') render(); });
+  }
+  var WRESULT = { alvo: 'Alvo', stop: 'Stop', fim: 'Fim da semana', sem_dados: 'Sem dados' };
+  function pctText(x) { var n = 100 * x; return (n > 0 ? '+' : n < 0 ? '−' : '') + f(Math.abs(n), 2) + '%'; }
+  function dayMonth(isoDate) { return isoDate.slice(8, 10) + '/' + isoDate.slice(5, 7); }
+  function weeklyPlanHTML(s) {
+    var cap = num(S.capital, true), rk = num(S.risk), day = num(S.dayRisk), expo = num(S.maxExpo, true);
+    var opRisk = cap * Math.min(rk, (day > 0 ? day : 2) / 10) / 100, perOp = cap * (expo > 0 ? expo : 100) / 100 / 10;
+    var open = new Date(s.semana + 'T10:00:00-03:00') <= new Date();
+    var h = '<h2 class="section-title">Plano da semana de ' + dayMonth(s.semana) + '</h2>' +
+      '<p class="small muted">Entrada na abertura do 1º pregão da semana. Depois de comprar, coloque stop e alvo à distância indicada do preço que você pagou. Se nenhum for atingido, saia no fechamento do último pregão.</p>';
+    if (open) h += '<div class="banner">A abertura desta semana já passou: não entre atrasado. O plano segue aqui só para acompanhar.</div>';
+    if (!s.ops.length) return h + '<p class="muted">Nenhuma ação em tendência de alta nesta semana: o plano é ficar de fora.</p>';
+    return h + '<div class="scroll"><table><thead><tr><th>Ação</th><th>Últ. fech.</th><th>Stop</th><th>Alvo</th><th>Qtd.</th></tr></thead><tbody>' +
+      s.ops.map(function (o) {
+        var ref = Number(o.ref), dist = Number(o.dist);
+        var q = Math.max(0, Math.min(Math.floor(opRisk / dist), Math.floor(perOp / ref))) || 0;
+        return '<tr><td>' + esc(o.t) + '</td><td class="num">' + f(ref) + '</td><td class="num stop">entrada − ' + f(dist) + '</td><td class="num tgt">entrada + ' + f(dist) + '</td><td class="num">' + f(q, 0) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="small muted">Quantidades calculadas pelo último fechamento com os limites do Painel (capital, risco, perda máxima e valor aplicado). Posições de vários dias podem abrir muito abaixo do stop e perder mais que o previsto. O limite do Painel não soma day trade com semanal.</p>';
+  }
+  function weeklyScoreHTML(weeks) {
+    var done = weeks.filter(function (s) { return s.status === 'avaliado'; });
+    var h = '<h2 class="section-title">Placar semanal</h2>';
+    if (!done.length) return h + '<p class="muted">Nenhuma semana conferida ainda.</p>';
+    var n = done.length, avg = mean(done.map(function (s) { return s.carteira; })), ref = mean(done.map(function (s) { return s.referencia; }));
+    var diff = done.map(function (s) { return s.carteira - s.referencia; }), md = mean(diff), margin = null;
+    if (n > 1) margin = 1.96 * Math.sqrt(diff.reduce(function (a, x) { return a + (x - md) * (x - md); }, 0) / (n - 1) / n);
+    var total = done.reduce(function (a, s) { return a * (1 + s.carteira); }, 1) - 1;
+    var msg;
+    if (n < 52) msg = 'Ainda é cedo para concluir: ' + n + ' de pelo menos 52 semanas.';
+    else if (avg <= 0) msg = 'O modo semanal está sem lucro até aqui.';
+    else if (md - margin > 0) msg = 'Lucro e acima da comparação, além da margem de erro. Isso não garante o futuro.';
+    else msg = 'Inconclusivo: houve lucro, mas a diferença para a comparação pode ser sorte.';
+    return h + '<div class="banner info"><b>' + msg + '</b></div><dl class="kv">' +
+      '<dt>Média por semana, com custos</dt><dd class="' + (avg < 0 ? 'stop' : 'tgt') + '">' + pctText(avg) + '</dd>' +
+      '<dt>Acumulado</dt><dd>' + pctText(total) + '</dd>' +
+      '<dt>Comparação: todas as ações líquidas, mesma semana</dt><dd>' + pctText(ref) + '</dd>' +
+      '<dt>Diferença média (margem de 95%)</dt><dd>' + pctText(md) + (margin == null ? '' : ' (± ' + f(100 * margin, 2) + ')') + '</dd>' +
+      '<dt>Semanas conferidas</dt><dd>' + n + '</dd></dl>';
+  }
+  function renderWeekly() {
+    var h = '<div class="stack"><div class="banner"><b>Estudo, sem vantagem comprovada. Não use dinheiro real.</b> No teste de 208 semanas (11/2022 a 11/2026) esta regra teve média de −0,15% por semana até 2024 e +0,16% em 2025–26; sem duas semanas atípicas, −0,05% no período todo. No total, perdeu cerca de 1,7% ao ano. Ela foi escolhida olhando esses mesmos dados.</div>' +
+      '<p class="small muted">Regra: as 10 ações líquidas que mais subiram em 3 meses e estão acima das médias de 50 e 200 dias. Só compra. Stop e alvo a 2 ATR (duas vezes a oscilação média diária).</p>';
+    var w = runtime.weekly;
+    if (runtime.weeklyErr) h += '<div class="banner">Não consegui carregar o modo semanal agora. Verifique a conexão e abra esta aba de novo.</div>';
+    if (!w) return h + (runtime.weeklyErr ? '' : '<p class="muted">Carregando…</p>') + '</div>';
+    var weeks = w.semanas.slice().sort(function (a, b) { return a.semana < b.semana ? 1 : -1; });
+    if (!weeks.length) return h + '<p class="muted">Ainda não há plano semanal. Ele é anotado pelo robô entre sexta à noite e segunda de manhã.</p></div>';
+    if (weeks[0].status === 'pendente') h += weeklyPlanHTML(weeks[0]);
+    else h += '<p class="muted">O próximo plano aparece entre sexta à noite e segunda de manhã.</p>';
+    h += weeklyScoreHTML(weeks);
+    weeks.filter(function (s) { return s.status !== 'pendente'; }).slice(0, 12).forEach(function (s) {
+      var ok = s.status === 'avaliado';
+      var head = 'Semana de ' + dayMonth(s.semana) + (ok ? ': ' + pctText(s.carteira) + ' (comparação ' + pctText(s.referencia) + ')' : ': não conta (' + (s.motivo || 'sem dados') + ')');
+      h += '<details><summary>' + esc(head) + '</summary><div class="scroll"><table><thead><tr><th>Ação</th><th>Entrada</th><th>Saída</th><th>Motivo</th><th>Resultado</th></tr></thead><tbody>' +
+        s.ops.map(function (o) {
+          var has = typeof o.ret === 'number';
+          return '<tr><td>' + esc(o.t) + '</td><td class="num">' + (has ? f(o.entrada) : '—') + '</td><td class="num">' + (has ? f(o.saida) : '—') + '</td><td>' + esc(WRESULT[o.res] || '—') + '</td><td class="num">' + (has ? pctText(o.ret) : '—') + '</td></tr>';
+        }).join('') + '</tbody></table></div></details>';
+    });
+    return h + '</div>';
+  }
+
   /* ---------- montagem dos dados do dia ---------- */
   function build() {
-    var res = { cap: num(S.capital), rk: num(S.risk), rows: [], win: null, winErr: null, winSrc: '', errors: [] };
+    var res = { cap: num(S.capital, true), rk: num(S.risk), rows: [], win: null, winErr: null, winSrc: '', winWarn: [], errors: [] };
     if (S.mode === 'auto') {
       if (S.auto) {
         res.rows = (S.auto.stocks || []).map(function (x) {
           return { t: x.t, o: x.o, h: x.h, l: x.l, cl: x.c, vol: x.v, avg: x.avg == null ? NaN : x.avg, atr: x.atr == null ? NaN : x.atr };
         });
-        var mw = readWin();
+        var old = winExpired();
+        if (old) res.winWarn.push('Os números do WIN que você digitou são de outro pregão e foram ignorados. Se quiser usar os atuais, digite na aba Dados.');
+        var mw = old ? { empty: true } : readWin();
         if (mw.error) res.winErr = mw.error;
         if (mw.o) { res.win = mw; res.winSrc = 'números digitados por você'; }
         else if (S.auto.ibov) {
-          var b = num(S.basis); if (!isFinite(b)) b = 0;
+          var b = num(S.basis, true); if (!isFinite(b)) b = 0;
           var ib = S.auto.ibov;
           res.win = { o: ib.o + b, h: ib.h + b, l: ib.l + b, c: ib.c + b, atr: ib.atr };
           res.winSrc = 'Ibovespa ' + (b >= 0 ? '+' : '−') + f(Math.abs(b), 0) + ' pts de ajuste';
+          if (!b) { res.noBasis = true; res.winWarn.push('Atenção: os níveis abaixo são do Ibovespa, não do contrato WIN. Preencha o ajuste na aba Dados antes de usar.'); }
+          else if (S.basisContract !== effContract()) res.winWarn.push('O ajuste foi informado para o contrato ' + S.basisContract + '. Agora o contrato é ' + effContract() + ': atualize o ajuste na aba Dados.');
         }
       }
     } else {
@@ -374,9 +580,15 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   }
   function plan() {
     var p = build();
-    p.list = p.rows.map(function (r) { return analyzeStock(r, p.cap, p.rk); }).sort(function (a, b) { return b.score - a.score; });
+    // Limites do dia divididos igualmente entre as 10 operações: fazendo todas, a soma não passa deles.
+    var day = num(S.dayRisk), expo = num(S.maxExpo, true);
+    p.day = day > 0 ? day : 2;
+    p.expoPct = expo > 0 ? expo : 100;
+    p.opRisk = Math.min(p.rk, p.day / 10);
+    p.list = p.rows.map(function (r) { return analyzeStock(r, p.cap, p.opRisk, p.cap * p.expoPct / 100 / 10); })
+      .sort(function (a, b) { return b.score - a.score; });
     p.total = p.rows.length;
-    p.wa = p.win ? analyzeWin(p.win, p.cap, p.rk) : null;
+    p.wa = p.win ? analyzeWin(p.win, p.cap, Math.min(p.rk, p.day)) : null;
     if (p.wa) p.wa.src = p.winSrc;
     return p;
   }
@@ -426,7 +638,7 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
       '</div><div>' + levelsHTML(a) +
       '<div class="line2"><span>R:R ' + f(a.rr1, 1) + ' / ' + f(a.rr2, 1) + '</span>' +
       '<span>risco R$ ' + f(a.riskPS) + ' por ação (' + f(a.riskPct) + '%)</span>' +
-      '<span>' + (a.qty > 0 ? f(a.qty, 0) + ' ações' : 'risco acima do limite') + '</span>' +
+      '<span>' + (a.qty > 0 ? f(a.qty, 0) + ' ações' : 'não cabe nos limites') + '</span>' +
       (a.qty > 0 ? '<span>exposição R$ ' + f(a.expo, 0) + '</span>' : '') + '</div>' +
       '<div class="line2"><span>vol. relativo ' + (a.rvol == null ? 'n/d' : f(a.rvol, 1) + '×') + '</span><span>ATR ' + f(a.atrPct) + '%</span>' +
       '<span>fechou a ' + f(a.cp * 100, 0) + '% da faixa</span><span>pivô ' + f(a.pv) + '</span><span>R1 ' + f(a.R1) + '</span><span>S1 ' + f(a.S1) + '</span></div>' +
@@ -448,7 +660,7 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
       { l: 'S1', v: wa.lv.S1 }, { l: 'S2', v: wa.lv.S2 }, { l: 'Mínima ant.', v: w.l }, { l: 'Fechamento ant.', v: w.c, cur: true }
     ].sort(function (a, b) { return b.v - a.v; });
     var up = wa.bias === 'C';
-    return '<section class="stack"><div class="head-row"><h2 class="section-title">Mini índice ' + esc(S.win.contract || 'WIN') + '</h2>' +
+    return '<section class="stack"><div class="head-row"><h2 class="section-title">Mini índice ' + esc(effContract()) + '</h2>' +
       '<span class="small muted">Base: ' + esc(wa.src) + ' · ATR ' + f(wa.A, 0) + ' pts · 1 ponto = R$ 0,20 por contrato</span></div>' +
       '<div class="win"><div class="scen">' +
       scenHTML('Compra', 'up', wa.buy, up ? '<span class="hint">viés do dia</span>' : '') +
@@ -461,10 +673,11 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   }
 
   function planText(p) {
-    var out = ['MESA DO DIA · base: pregão de ' + sessionLabel(effSession())];
+    var out = ['MESA DO DIA · base: pregão de ' + sessionLabel(effSession()), 'Atenção: este método deu prejuízo nos testes. Uso como estudo.'];
     if (p.wa) {
       var b = p.wa.buy, s = p.wa.sell;
-      out.push('', S.win.contract + ' | Compra ' + f(b.e, 0) + ' stop ' + f(b.s, 0) + ' alvos ' + f(b.t1, 0) + '/' + f(b.t2, 0) +
+      if (p.winWarn.length) out.push('', p.winWarn.join(' '));
+      out.push('', (p.noBasis ? 'IBOVESPA (sem ajuste para o WIN)' : effContract()) + ' | Compra ' + f(b.e, 0) + ' stop ' + f(b.s, 0) + ' alvos ' + f(b.t1, 0) + '/' + f(b.t2, 0) +
         ' | Venda ' + f(s.e, 0) + ' stop ' + f(s.s, 0) + ' alvos ' + f(s.t1, 0) + '/' + f(s.t2, 0));
     }
     out.push('');
@@ -475,13 +688,29 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     return out.join('\n');
   }
 
+  function riskSummary(p) {
+    if (!(p.cap > 0 && p.rk > 0)) return '<div class="small muted">Informe capital e risco para calcular as quantidades.</div>';
+    var expo = 0, loss = 0, cost = 0;
+    p.list.slice(0, 10).forEach(function (a) {
+      expo += a.expo; loss += a.qty * a.riskPS; cost += a.expo * 0.0003 + a.qty * 0.02;
+    });
+    return '<div class="banner info"><b>Controle de risco.</b> Pare no dia se perder R$ ' + f(p.cap * p.day / 100) + '. ' +
+      'Fazendo as ações do top 10 nas quantidades abaixo: R$ ' + f(expo, 0) + ' aplicados, R$ ' + f(loss) + ' de perda se todas baterem no stop e cerca de R$ ' + f(cost) + ' de custos. ' +
+      'O preço pode pular o stop e a perda ser maior. O mini índice soma risco à parte.' +
+      (p.expoPct > 100 ? ' <b>Atenção: acima de 100% você opera alavancado.</b>' : '') + '</div>';
+  }
+
   function renderPainel() {
     var p = plan(), h = '';
     h += '<div class="stack">';
+    h += '<div class="banner"><b>Este método perdeu dinheiro nos testes.</b> Depois dos custos, o top 10 teve prejuízo médio em 60 pregões. Use o painel como estudo, não para operar com dinheiro real. Veja os números na aba Método.</div>';
     h += '<div class="settings"><label class="f" for="capital">Capital (R$)<input type="text" inputmode="decimal" id="capital" data-bind="capital" value="' + esc(S.capital) + '"></label>' +
       '<label class="f" for="risk">Risco por operação (%)<input type="text" inputmode="decimal" id="risk" data-bind="risk" value="' + esc(S.risk) + '"></label>' +
-      '<div class="small muted">' + (isFinite(p.cap) && isFinite(p.rk) ? 'Risco máximo de R$ ' + f(p.cap * p.rk / 100) + ' por operação' : 'Informe capital e risco para calcular as quantidades') + '</div></div>';
+      '<label class="f" for="dayRisk">Perda máxima no dia (%)<input type="text" inputmode="decimal" id="dayRisk" data-bind="dayRisk" value="' + esc(S.dayRisk) + '"></label>' +
+      '<label class="f" for="maxExpo">Máximo aplicado (% do capital)<input type="text" inputmode="decimal" id="maxExpo" data-bind="maxExpo" value="' + esc(S.maxExpo) + '"></label></div>';
+    h += riskSummary(p);
     if (p.winErr) h += '<div class="banner">' + esc(p.winErr) + '</div>';
+    p.winWarn.forEach(function (w) { h += '<div class="banner">' + esc(w) + '</div>'; });
     if (p.wa) h += winHTML(p.wa);
     else if (S.mode === 'auto' && S.auto) h += '<div class="banner">O mini índice não veio nos dados automáticos. Digite os números dele na aba Dados.</div>';
     h += '<section class="stack"><div class="head-row"><h2 class="section-title">Top 10 ações</h2><span class="small muted">' + p.total + ' analisadas · ordenadas por pontuação de 0 a 100</span></div>';
@@ -499,7 +728,8 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   }
 
   function winFields() {
-    var w = S.win;
+    var w = Object.assign({}, S.win, { contract: effContract() });
+    if (winExpired()) WIN_KEYS.forEach(function (k) { w[k] = ''; });
     return '<div class="grid4">' +
       [['winC', 'o', 'Abertura'], ['winH', 'h', 'Máxima'], ['winL', 'l', 'Mínima'], ['winCl', 'c', 'Fechamento'], ['winATR', 'atr', 'ATR 14 (pts)'], ['winK', 'contract', 'Contrato']].map(function (x) {
         return '<label class="f" for="' + x[0] + '">' + x[2] + '<input type="text" inputmode="' + (x[1] === 'contract' ? 'text' : 'decimal') + '" id="' + x[0] + '" data-bind="win.' + x[1] + '" value="' + esc(w[x[1]]) + '"></label>';
@@ -520,9 +750,9 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
       h += '<h2 class="section-title">Mini índice</h2>' +
         '<p class="small muted">A fonte gratuita traz o Ibovespa, não o contrato futuro. O app usa o Ibovespa e soma o ajuste abaixo. Para calcular o ajuste, subtraia o fechamento do Ibovespa do fechamento do WIN no último pregão (se o WIN fechou 1.000 pontos acima, digite 1000). Revise de vez em quando, pois a diferença muda ao longo do contrato.</p>' +
         '<div class="settings"><label class="f" for="basis">Ajuste WIN − Ibovespa (pontos)<input type="text" inputmode="decimal" id="basis" data-bind="basis" value="' + esc(S.basis) + '"></label>' +
-        '<label class="f" for="winK0">Contrato<input type="text" id="winK0" data-bind="win.contract" value="' + esc(S.win.contract) + '"></label></div>' +
+        '<label class="f" for="winK0">Contrato<input type="text" id="winK0" data-bind="win.contract" value="' + esc(effContract()) + '"></label></div>' +
         '<h2 class="section-title">Ou digite o WIN exato</h2>' +
-        '<p class="small muted">Se preencher abertura, máxima, mínima e fechamento do WIN, o app usa esses números e ignora o Ibovespa. Apague os campos para voltar ao automático.</p>' +
+        '<p class="small muted">Se preencher abertura, máxima, mínima e fechamento do WIN, o app usa esses números e ignora o Ibovespa. Eles valem só para o pregão atual; quando chegar um novo, são ignorados. Apague os campos para voltar ao automático.</p>' +
         winFields() +
         '<div class="btns"><button class="btn ghost" data-act="clearwin">Apagar números do WIN</button></div>';
     } else {
@@ -545,7 +775,10 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   function renderMetodo() {
     return '<div class="stack">' +
       '<h2 class="section-title">Como o painel decide</h2>' +
-      '<p>Cada ação recebe uma nota de 0 a 100 a partir do pregão anterior. Quanto maior a nota, mais a ação reúne o que o day trade pede: liquidez, movimento suficiente e direção definida. O robô já descarta ações com volume médio abaixo de R$ 20 milhões por dia.</p>' +
+      '<p>Cada ação recebe uma nota de 0 a 100 a partir do pregão anterior. A nota mede volume, movimento e direção definida. Ela não indica chance de lucro. O robô já descarta ações com volume médio abaixo de R$ 20 milhões por dia.</p>' +
+      '<h2 class="section-title">O que os testes mostraram</h2>' +
+      '<p>Top 10, de 25/08 a 19/11/2026 (60 pregões, 449 operações, candles de 5 minutos), descontando 0,03% de taxas e 1 centavo por lado: <b>prejuízo médio de 0,077 vez o valor arriscado</b> por operação. Chegaram ao alvo 1 23,6%, pararam no stop 31,4% e saíram no fechamento 45%.</p>' +
+      '<p>Em um teste de 2 anos com candles diários, notas maiores não deram resultado melhor. Para o mini índice também não apareceu evidência de vantagem.</p>' +
       '<div class="scroll"><table><thead><tr><th>Critério</th><th>Peso</th><th>Como pontua</th></tr></thead><tbody>' +
       '<tr><td>Volume relativo</td><td class="num">30</td><td>Volume do dia dividido pela média de 20 dias. Duas vezes a média ou mais leva a nota cheia.</td></tr>' +
       '<tr><td>Volatilidade</td><td class="num">25</td><td>ATR em % do preço. Entre 1,5% e 4% leva a nota cheia; abaixo falta movimento, acima fica arriscado.</td></tr>' +
@@ -553,7 +786,14 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
       '<tr><td>Corpo do candle</td><td class="num">20</td><td>Corpo (abertura a fechamento) em relação à faixa do dia.</td></tr></tbody></table></div>' +
       '<p><b>Compra ou venda:</b> se fechou na metade superior da faixa, o painel sugere compra; na inferior, venda. Se o candle contradiz essa leitura (por exemplo, fechou abaixo da abertura mas na metade superior), aparece "viés misto".</p>' +
       '<p><b>Níveis:</b> com A igual ao ATR (ou à faixa do dia, se não informado), o gatilho fica a uma fração de A além do fechamento. Stop e alvos saem do gatilho, em múltiplos de A. Pivô = (máxima + mínima + fechamento) / 3; R1 = 2 × pivô − mínima; S1 = 2 × pivô − máxima; R2 e S2 somam e subtraem a faixa do dia. No mini índice os valores são arredondados de 5 em 5 pontos.</p>' +
-      '<p><b>Quantidade:</b> risco máximo (capital × risco %) dividido pela distância até o stop. No mini índice, cada ponto vale R$ 0,20 por contrato.</p>' +
+      '<p><b>Quantidade:</b> nas ações, a perda máxima do dia e o máximo aplicado são divididos por 10 operações. Vale o menor entre o risco por operação, a décima parte da perda do dia e a décima parte do valor aplicado. No mini índice, cada ponto vale R$ 0,20 por contrato.</p>' +
+      '<h2 class="section-title">Métodos de grandes gestores</h2>' +
+      '<p>Testados com regras definidas antes, de 11/2022 a 11/2026, com custos, comprando ações líquidas desta lista. Comparação com a cesta de todas elas (−0,8% ao ano; o Ibovespa fez +10,6%):</p>' +
+      '<div class="scroll"><table><thead><tr><th>Método</th><th>Ao ano</th><th>Pior queda</th></tr></thead><tbody>' +
+      [['Momentum de 12 meses', '−8,4%', '−37,9%'], ['Momentum de 6 meses', '−10,5%', '−47,0%'], ['Baixa volatilidade', '+2,1%', '−18,2%'], ['Tendência (média de 200 dias)', '−3,2%', '−16,8%'], ['Reversão semanal', '−16,8%', '−63,0%'], ['RSI de 2 dias (Connors)', '−8,7%', '−36,2%']]
+        .map(function (r) { return '<tr><td>' + r[0] + '</td><td class="num">' + r[1] + '</td><td class="num">' + r[2] + '</td></tr>'; }).join('') +
+      '</tbody></table></div>' +
+      '<p class="small muted">Nenhum mostrou vantagem confiável: a baixa volatilidade ficou pouco acima da cesta, diferença compatível com sorte, e abaixo do Ibovespa. Como day trade, todas as versões testadas perderam. Limites: 4 anos, só ações atuais, sem dividendos nem impostos.</p>' +
       '<h2 class="section-title">Parâmetros das ações (frações de A)</h2><div class="grid4">' +
       paramRow('Gatilho', 's', 'ke') + paramRow('Stop', 's', 'ks') + paramRow('Alvo 1', 's', 'k1') + paramRow('Alvo 2', 's', 'k2') + '</div>' +
       '<h2 class="section-title">Parâmetros do mini índice (frações de A)</h2><div class="grid4">' +
@@ -562,17 +802,24 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
   }
 
   function render() {
-    ['painel', 'dados', 'metodo'].forEach(function (t) {
+    ['painel', 'placar', 'semanal', 'dados', 'metodo'].forEach(function (t) {
       document.getElementById('t-' + t).setAttribute('aria-selected', S.tab === t ? 'true' : 'false');
     });
     renderMeta(); renderBanner();
     var v = document.getElementById('view');
-    v.innerHTML = S.tab === 'dados' ? renderDados() : S.tab === 'metodo' ? renderMetodo() : renderPainel();
+    v.innerHTML = S.tab === 'dados' ? renderDados() : S.tab === 'metodo' ? renderMetodo() : S.tab === 'placar' ? renderPlacar() : S.tab === 'semanal' ? renderWeekly() : renderPainel();
   }
 
   function setPath(path, val) {
     var parts = path.split('.');
+    if (parts.length === 2 && parts[0] === 'win' && WIN_KEYS.indexOf(parts[1]) !== -1) {
+      var cur = S.mode === 'auto' ? (S.auto ? S.auto.session_date : '') : S.sessDate;
+      if (winExpired()) clearWinNumbers(); // não mistura números de pregões diferentes
+      S.win.date = cur;
+    }
     if (parts.length === 2) S[parts[0]][parts[1]] = val; else S[parts[0]] = val;
+    if (path === 'basis') S.basisContract = effContract();
+    if (path === 'sessDate') S.win.date = val;
   }
 
   document.addEventListener('input', function (e) {
@@ -599,10 +846,10 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
     var b = e.target.closest('[data-act]');
     if (!b) return;
     var act = b.dataset.act;
-    if (act === 'tab') { S.tab = b.dataset.tab; save(); render(); }
-    else if (act === 'mode') { S.mode = b.dataset.mode; S.isSample = false; S.errors = []; save(); render(); }
+    if (act === 'tab') { S.tab = b.dataset.tab; save(); render(); if (S.tab === 'placar') loadPlacar(); if (S.tab === 'semanal') loadWeekly(); }
+    else if (act === 'mode') { S.mode = b.dataset.mode; if (S.mode === 'auto') dropSample(); S.errors = []; save(); render(); }
     else if (act === 'refresh') { loadAuto(); }
-    else if (act === 'clearwin') { S.win.o = S.win.h = S.win.l = S.win.c = S.win.atr = ''; save(); render(); }
+    else if (act === 'clearwin') { clearWinNumbers(); save(); render(); }
     else if (act === 'analyze') {
       var pr = parseStocks(S.stocksText), w = readWin(), errs = pr.errors.slice();
       if (w.error) errs.push(w.error);
@@ -613,10 +860,10 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
       save(); render();
     } else if (act === 'sample') {
       S.mode = 'manual'; S.stocksText = SAMPLE;
-      S.win.o = '139850'; S.win.h = '140420'; S.win.l = '138960'; S.win.c = '139130'; S.win.atr = '1650';
+      Object.assign(S.win, SAMPLE_WIN, { date: '' });
       S.sessDate = iso(prevBiz(new Date())); S.isSample = true; S.errors = []; S.tab = 'painel'; save(); render();
     } else if (act === 'clear') {
-      S.stocksText = ''; S.win.o = S.win.h = S.win.l = S.win.c = S.win.atr = ''; S.isSample = false; S.errors = []; save(); render();
+      S.stocksText = ''; clearWinNumbers(); S.isSample = false; S.errors = []; save(); render();
     } else if (act === 'copy') {
       var txt = planText(plan()), st = document.getElementById('copystate');
       try {
@@ -627,8 +874,13 @@ ol.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column;
 
   render();
   loadAuto();
+  loadPlacar();
+  loadWeekly();
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && S.mode === 'auto') loadAuto();
+    if (document.hidden) return;
+    if (S.mode === 'auto') loadAuto();
+    loadPlacar();
+    loadWeekly();
   });
 })();
 </script>

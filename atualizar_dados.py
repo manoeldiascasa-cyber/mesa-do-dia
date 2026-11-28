@@ -23,12 +23,12 @@ from zoneinfo import ZoneInfo
 MIN_VOLUME_FINANCEIRO = 20_000_000
 
 TICKERS = [
-    "ABEV3", "ALOS3", "ASAI3", "AURE3", "AZZA3", "B3SA3", "BBAS3", "BBDC3", "BBDC4",
-    "BBSE3", "BEEF3", "BPAC11", "BRAP4", "BRFS3", "BRKM5", "CMIG4", "CMIN3", "COGN3",
-    "CPFE3", "CPLE6", "CRFB3", "CSAN3", "CSNA3", "CYRE3", "DXCO3", "EGIE3", "ELET3",
-    "ELET6", "EMBR3", "ENEV3", "ENGI11", "EQTL3", "EZTC3", "FLRY3", "GGBR4", "GOAU4",
-    "HAPV3", "HYPE3", "IGTI11", "ITSA4", "ITUB4", "JBSS3", "KLBN11", "LREN3", "MGLU3",
-    "MRFG3", "MRVE3", "MULT3", "NATU3", "PCAR3", "PETR3", "PETR4", "PETZ3", "PRIO3",
+    "ABEV3", "ALOS3", "ASAI3", "AURE3", "AXIA3", "AZZA3", "B3SA3", "BBAS3",
+    "BBDC3", "BBDC4", "BBSE3", "BEEF3", "BPAC11", "BRAP4", "BRKM5", "CMIG4", "CMIN3",
+    "COGN3", "CPFE3", "CPLE3", "CSAN3", "CSNA3", "CYRE3", "DXCO3", "EGIE3", "EMBJ3",
+    "ENEV3", "ENGI11", "EQTL3", "EZTC3", "FLRY3", "GGBR4", "GOAU4",
+    "HAPV3", "HYPE3", "IGTI11", "ITSA4", "ITUB4", "KLBN11", "LREN3", "MBRF3", "MGLU3",
+    "MRVE3", "MULT3", "NATU3", "PCAR3", "PETR3", "PETR4", "PRIO3",
     "RADL3", "RAIL3", "RAIZ4", "RDOR3", "RECV3", "RENT3", "SANB11", "SBSP3", "SLCE3",
     "SMFT3", "SUZB3", "TAEE11", "TIMS3", "TOTS3", "UGPA3", "USIM5", "VALE3", "VAMO3",
     "VBBR3", "VIVA3", "VIVT3", "WEGE3", "YDUQ3",
@@ -219,16 +219,25 @@ def sem_hora(d):
 
 
 # -------------------------------------------------------------------------- main
-def main(baixar=None, pausa=0.4):
+def main(baixar=None, pausa=0.4, espera=20):
     fonte = Fonte()
     baixar = baixar or fonte.baixar
-    ok, pulados, seguidas = {}, [], 0
+    ok, pulados, falhou, seguidas = {}, [], [], 0
+
+    def guardar(t, cs):
+        if len(cs) < 15:
+            pulados.append(f"{t}: poucos dados")
+        elif not consistente(cs[-1]):
+            pulados.append(f"{t}: candle inconsistente")
+        else:
+            ok[t] = cs
+
     for t in TICKERS:
         try:
             cs = baixar(t + ".SA")
             seguidas = 0
         except Exception as e:
-            pulados.append(f"{t}: {e}")
+            falhou.append((t, e))
             seguidas += 1
             if not ok and seguidas >= 8:
                 print("Nenhuma ação baixada nas 8 primeiras tentativas. Parando.", file=sys.stderr)
@@ -236,14 +245,21 @@ def main(baixar=None, pausa=0.4):
                     print("  -", linha, file=sys.stderr)
                 return 1
             continue
-        if len(cs) < 15:
-            pulados.append(f"{t}: poucos dados")
-            continue
-        if not consistente(cs[-1]):
-            pulados.append(f"{t}: candle inconsistente")
-            continue
-        ok[t] = cs
+        guardar(t, cs)
         time.sleep(pausa)
+
+    # segunda chance para as que falharam (o Yahoo costuma recusar só por alguns instantes)
+    if falhou:
+        print(f"Tentando de novo {len(falhou)} ações que falharam.", file=sys.stderr)
+        time.sleep(espera)
+        for t, _ in falhou:
+            try:
+                cs = baixar(t + ".SA")
+            except Exception as e:
+                pulados.append(f"{t}: {e}")
+                continue
+            guardar(t, cs)
+            time.sleep(pausa)
 
     if len(ok) < 10:
         print("Poucas ações baixadas; mantendo o data.json anterior.", file=sys.stderr)
@@ -266,7 +282,11 @@ def main(baixar=None, pausa=0.4):
 
     ibov = None
     try:
-        cs = baixar(IBOV)
+        try:
+            cs = baixar(IBOV)
+        except Exception:
+            time.sleep(espera)
+            cs = baixar(IBOV)
         if len(cs) >= 15 and cs[-1]["d"] == sessao and consistente(cs[-1]):
             u = cs[-1]
             ibov = {"o": round(u["o"], 2), "h": round(u["h"], 2), "l": round(u["l"], 2),

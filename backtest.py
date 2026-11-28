@@ -26,6 +26,8 @@ import atualizar_dados as ad
 PARAMS_ACAO = {"ke": 0.10, "ks": 0.50, "k1": 0.75, "k2": 1.25}   # iguais aos do app
 PARAMS_WIN = {"ke": 0.10, "ks": 0.15, "k1": 0.25, "k2": 0.45}
 TOPO = 10
+TAXA = 0.0003    # ações: 0,03% de taxas por operação (ida e volta)
+TICK = 0.01      # ações: 1 centavo de deslizamento em cada lado
 PASTA = Path(__file__).parent
 
 
@@ -68,6 +70,7 @@ def analisar_acao(r, P=PARAMS_ACAO):
         "score": math.floor(score + 0.5), "side": "C" if sg == 1 else "V", "sg": sg,
         "entry": entry, "stop": r2(entry - sg * P["ks"] * A),
         "t1": r2(entry + sg * P["k1"] * A), "t2": r2(entry + sg * P["k2"] * A),
+        "com_custo": True,
     }
 
 
@@ -115,6 +118,8 @@ def _resultado(sig, fill, saida, res, extra=None):
     pnl = (saida - fill) * sig["sg"]
     out = {"fill": fill, "saida": saida, "res": res, "r": pnl / risco if risco > 0 else 0.0,
            "pnl_pct": pnl / fill * 100}
+    if sig.get("com_custo") and risco > 0:
+        out["r_liq"] = (pnl - TAXA * fill - 2 * TICK) / risco
     if extra:
         out.update(extra)
     return out
@@ -175,7 +180,9 @@ def estat(trades):
     ganhos = sum(r for r in rs if r > 0)
     perdas = -sum(r for r in rs if r < 0)
     cont = lambda nome: round(100 * sum(1 for t in trades if t["res"] == nome) / n, 1)
+    liquidos = [t["r_liq"] for t in trades if "r_liq" in t]
     return {
+        "R_medio_liquido": round(statistics.mean(liquidos), 3) if liquidos else None,
         "n": n, "alvo1_pct": cont("alvo1"), "stop_pct": cont("stop"), "fechamento_pct": cont("fechamento"),
         "lucro_pct": round(100 * sum(1 for r in rs if r > 0) / n, 1),
         "R_medio": round(statistics.mean(rs), 3), "R_mediano": round(statistics.median(rs), 3),
@@ -373,7 +380,7 @@ def executar(baixar=baixar_yf, pausa=0.4, log=print):
         "parametros_acoes": PARAMS_ACAO, "parametros_win": PARAMS_WIN,
         "acoes": acoes, "win_ibovespa": win, "falhas_download": falhas[:20],
         "avisos": [
-            "Sem custos, corretagem, impostos ou deslizamento (slippage).",
+            "\"R com custos\" (só ações) desconta 0,03% de taxas e 1 centavo de deslizamento por lado. Não inclui impostos. As demais colunas e o mini índice são sem custos.",
             "Universo atual de ações: empresas que saíram da bolsa ou mudaram de código não entram (viés de sobrevivência).",
             "Candles diários: ordem entre stop e alvo desconhecida; o resultado real fica entre o pessimista e o otimista.",
             "Mini índice simulado sobre o Ibovespa em pontos, sem o ajuste do contrato futuro.",
@@ -388,25 +395,25 @@ def relatorio(s):
          f"Período: {s['periodo'][0]} a {s['periodo'][1]} · {a['dias_simulados']} pregões · {s['acoes_no_universo']} ações · "
          f"gerado em {s['gerado_em']}", "",
          "## Top 10 ações (candles diários)", "",
-         "| Cenário | Operações | Chegou ao alvo 1 | Parou no stop | Saiu no fechamento | R médio | Fator de lucro |",
-         "|---|---|---|---|---|---|---|"]
+         "| Cenário | Operações | Chegou ao alvo 1 | Parou no stop | Saiu no fechamento | **R com custos** | R sem custos | Fator de lucro (sem custos) |",
+         "|---|---|---|---|---|---|---|---|"]
     for nome, g in (("Pessimista", p["topo10"]), ("Otimista", o["topo10"])):
-        L.append(f"| {nome} | {g['n']} | {g['alvo1_pct']}% | {g['stop_pct']}% | {g['fechamento_pct']}% | {g['R_medio']} | {g['fator_lucro']} |")
+        L.append(f"| {nome} | {g['n']} | {g['alvo1_pct']}% | {g['stop_pct']}% | {g['fechamento_pct']}% | **{g['R_medio_liquido']}** | {g['R_medio']} | {g['fator_lucro']} |")
     if c5.get("disponivel"):
         g = c5["topo10"]
         L += ["", f"## Top 10 ações (candles de 5 min, ordem exata, {c5['dias']} pregões de {c5['de']} a {c5['ate']})", "",
               f"Operações {g['n']} · alvo 1 {g['alvo1_pct']}% · stop {g['stop_pct']}% · fechamento {g['fechamento_pct']}% · "
-              f"R médio {g['R_medio']} · fator de lucro {g['fator_lucro']}"]
+              f"**R médio com custos {g['R_medio_liquido']}** · sem custos {g['R_medio']} · fator de lucro (sem custos) {g['fator_lucro']}"]
     d = a["direcao"]
     L += ["", "## Direção", "",
           f"Top 10 fechou na direção sugerida: {d['topo10_fechou_na_direcao_vs_fechamento_anterior_pct']}% (vs. fechamento anterior), "
           f"{d['topo10_fechou_na_direcao_vs_abertura_pct']}% (vs. abertura do dia). "
           f"Todas as ações líquidas: {d['todos_vs_fechamento_anterior_pct']}% e {d['todos_vs_abertura_pct']}%.", "",
-          "## A nota funciona?", "", "| Faixa de nota | Operações | Alvo 1 | Stop | R médio |", "|---|---|---|---|---|"]
+          "## A nota funciona?", "", "| Faixa de nota | Operações | Alvo 1 | Stop | R com custos | R sem custos |", "|---|---|---|---|---|---|"]
     for k, g in p["por_faixa_de_nota"].items():
         if g["n"]:
-            L.append(f"| {k} | {g['n']} | {g['alvo1_pct']}% | {g['stop_pct']}% | {g['R_medio']} |")
-    L += ["", f"Top 10 vs. últimos 10 (pessimista): R médio {p['topo10']['R_medio']} vs. {p['ultimos10']['R_medio']}.",
+            L.append(f"| {k} | {g['n']} | {g['alvo1_pct']}% | {g['stop_pct']}% | {g['R_medio_liquido']} | {g['R_medio']} |")
+    L += ["", f"Top 10 vs. últimos 10 (pessimista): R com custos {p['topo10']['R_medio_liquido']} vs. {p['ultimos10']['R_medio_liquido']}.",
           "", "## Mini índice (Ibovespa em pontos)", "", "| Escolha | Cenário | Operações | Alvo 1 | Stop | R médio |", "|---|---|---|---|---|---|"]
     for nome, rot in (("vies", "Lado do viés"), ("compra", "Sempre compra"), ("venda", "Sempre venda")):
         for cen in ("pessimista", "otimista"):
